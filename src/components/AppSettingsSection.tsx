@@ -226,7 +226,11 @@ export const AppSettingsSection = () => {
           setSound(enabled);
         }}
       />
-      <Show when={isNativeAndroidBluetooth()}>
+      <Show
+        when={
+          isNativeAndroidBluetooth() && deviceInfo().type === DeviceType.CRAFTY
+        }
+      >
         <SettingSwitch
           label={m.settings_backgroundTrackingTitle()}
           description={m.settings_backgroundTrackingHint()}

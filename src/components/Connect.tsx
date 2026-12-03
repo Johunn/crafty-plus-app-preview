@@ -194,6 +194,9 @@ export const Connect = () => {
 
         <Show when={isNotConnected()}>
           <div class="flex flex-col items-center gap-2.5 text-center">
+            <p class="font-medium text-sm text-muted-foreground">
+              STORZ &amp; BICKEL
+            </p>
             <h1 class="font-semibold text-[30px] leading-tight tracking-tight">
               {m.connect_title()}
             </h1>

@@ -26,9 +26,10 @@ export default defineConfig({
       includeManifestIcons: false,
       // Icons are rendered from scripts/icons/icon.svg: npm run icons
       manifest: {
-        name: "CRAFTY+ · Contrôle et suivi",
-        short_name: "CRAFTY+",
-        description: "Contrôle et suivi du CRAFTY+ en Bluetooth",
+        name: "STORZ & BICKEL",
+        short_name: "STORZ & BICKEL",
+        description:
+          "Application indépendante pour les appareils STORZ & BICKEL compatibles Bluetooth",
         start_url: "./",
         scope: "./",
         lang: "fr",

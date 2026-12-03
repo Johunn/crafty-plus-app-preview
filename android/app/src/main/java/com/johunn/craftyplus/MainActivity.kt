@@ -128,7 +128,7 @@ class MainActivity : Activity() {
     override fun onStop() {
         if (::webView.isInitialized &&
             !getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getBoolean(CraftyBleService.KEY_BACKGROUND_TRACKING, true)) {
+                .getBoolean(CraftyBleService.KEY_TRACKING, false)) {
             stopService(Intent(this, CraftyBleService::class.java))
         }
         super.onStop()
@@ -191,7 +191,7 @@ class MainActivity : Activity() {
             "getDevices" -> {
                 val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 val address = prefs.getString(KEY_DEVICE_ADDRESS, null)
-                val name = prefs.getString(KEY_DEVICE_NAME, "CRAFTY+")
+                val name = prefs.getString(KEY_DEVICE_NAME, "Appareil Bluetooth")
                 val devices = JSONArray()
                 if (!address.isNullOrBlank()) {
                     devices.put(JSONObject().put("id", address).put("name", name))
@@ -337,7 +337,7 @@ class MainActivity : Activity() {
                 callback
             )
             mainHandler.postDelayed(scanTimeout, SCAN_DURATION_MS)
-        }.onFailure { finishScan(it.message ?: "Impossible de rechercher le CRAFTY+") }
+        }.onFailure { finishScan(it.message ?: "Impossible de rechercher les appareils Bluetooth") }
     }
 
     @Suppress("MissingPermission")
@@ -358,7 +358,7 @@ class MainActivity : Activity() {
         if (allScannedDevices.isEmpty()) {
             CraftyBleEvents.failure(
                 id,
-                "Aucun appareil Bluetooth détecté. Vérifie que le CRAFTY+ et le Bluetooth du téléphone sont allumés, puis autorise « Appareils à proximité » dans les paramètres Android.",
+                "Aucun appareil Bluetooth détecté. Vérifie que ton appareil et le Bluetooth du téléphone sont allumés, puis autorise « Appareils à proximité » dans les paramètres Android.",
                 "NotFoundError"
             )
             return
@@ -371,11 +371,11 @@ class MainActivity : Activity() {
         }.toTypedArray()
         val chooser = AlertDialog.Builder(this)
             .setTitle(
-                if (recognized.isNotEmpty()) "Choisir le CRAFTY+"
+                if (recognized.isNotEmpty()) "Choisir un appareil STORZ & BICKEL"
                 else "Appareils Bluetooth à proximité"
             )
         if (recognized.isEmpty()) {
-            chooser.setMessage("Le CRAFTY+ n’a pas été identifié par son nom. Choisis-le dans la liste des appareils détectés.")
+            chooser.setMessage("Choisis ton appareil dans la liste. Son modèle sera vérifié à la connexion.")
         }
         chooser.setItems(labels) { _, which ->
             val result = candidates[which]
@@ -401,6 +401,7 @@ class MainActivity : Activity() {
     private fun isSupportedStorzDevice(result: ScanResult): Boolean {
         val name = getScanDeviceName(result).uppercase()
         val hasSupportedName = name.contains("CRAFTY") ||
+            name.startsWith("VENTY") || name.startsWith("VEAZY") ||
             name.startsWith("STORZ&BICKEL") ||
             name.startsWith("STORZ & BICKEL") ||
             name.startsWith("S&B")

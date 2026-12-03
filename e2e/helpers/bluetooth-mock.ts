@@ -610,7 +610,7 @@ export async function mockBluetooth(
                 console.log("[Bluetooth Mock] getPrimaryService:", uuid);
 
                 if (!config.services[uuid]) {
-                  throw new Error(`Service ${uuid} not found`);
+                  throw new DOMException("Service not found", "NotFoundError");
                 }
 
                 const serviceConfig = config.services[uuid];

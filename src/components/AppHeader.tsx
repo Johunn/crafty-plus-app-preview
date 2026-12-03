@@ -28,8 +28,9 @@ const DEVICE_TYPE_LABELS: Partial<Record<DeviceType, string>> = {
 };
 
 /** Friendly device name, e.g. "Volcano Hybrid" instead of "S&B VOLCANO H" */
-export const deviceLabel = (device: Pick<DeviceInfo, "type" | "name">) =>
-  DEVICE_TYPE_LABELS[device.type] ?? device.name;
+export const deviceLabel = (
+  device: Pick<DeviceInfo, "type" | "name" | "modelName">
+) => device.modelName ?? DEVICE_TYPE_LABELS[device.type] ?? device.name;
 
 export const ThemeToggle = () => {
   const { isDarkMode, toggleDarkMode } = useDarkMode();

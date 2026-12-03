@@ -1,4 +1,73 @@
+import {
+  VentyVeazyCharacteristicUUIDs,
+  VentyVeazyServiceUUIDs,
+} from "../src/utils/uuids";
 import { expect, test } from "./helpers/fixtures";
+
+test("the Android bridge identifies a Venty with a generic scan name", async ({
+  page,
+}) => {
+  await page.addInitScript(
+    ({ primary, genericAccess, control, deviceName }) => {
+      const emit = (event: object) =>
+        window.__craftyAndroidBleEvent?.(JSON.stringify(event));
+      window.CraftyAndroidBle = {
+        postMessage(raw) {
+          const request = JSON.parse(raw);
+          let value: unknown;
+          switch (request.action) {
+            case "scan":
+              value = { id: "test-venty", name: "Appareil Bluetooth" };
+              break;
+            case "getDevices":
+              value = { devices: [] };
+              break;
+            case "snapshot":
+              value = { sessions: [], cycles: [] };
+              break;
+            case "hasService":
+              value = [primary, genericAccess].includes(request.serviceUuid);
+              break;
+            case "hasCharacteristic":
+              value =
+                (request.serviceUuid === primary &&
+                  request.characteristicUuid === control) ||
+                (request.serviceUuid === genericAccess &&
+                  request.characteristicUuid === deviceName);
+              break;
+            case "read":
+              value = [...new TextEncoder().encode("S&B VY123456")];
+              break;
+            default:
+              value = true;
+          }
+          queueMicrotask(() => {
+            emit({ kind: "response", id: request.id, ok: true, value });
+            if (request.action === "write" && request.value?.[0] === 1) {
+              emit({
+                kind: "notification",
+                serviceUuid: primary,
+                characteristicUuid: control,
+                value: [1, 0, 0, 128, 58, 7, 15, 15, 52, 0, 0, 1, 0, 0, 0],
+              });
+            }
+          });
+        },
+      };
+    },
+    {
+      primary: VentyVeazyServiceUUIDs.Primary,
+      genericAccess: VentyVeazyServiceUUIDs.GenericAccess,
+      control: VentyVeazyCharacteristicUUIDs.control,
+      deviceName: VentyVeazyCharacteristicUUIDs.deviceName,
+    }
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: /connect device/i }).click();
+  await expect(page.getByRole("banner")).toContainText("Venty");
+  await expect(page.getByRole("img", { name: "Battery: 52 %" })).toBeVisible();
+  await expect(page.getByRole("progressbar")).toContainText("185");
+});
 
 test.describe("Venty Gerät - Verbindung", () => {
   test.beforeEach(async ({ page, bluetoothDevice }) => {

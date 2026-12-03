@@ -12,6 +12,7 @@ import {
   type VentyVeazyDriver,
 } from "../devices/ventyVeazy/driver";
 import { connectVolcano, type VolcanoDriver } from "../devices/volcano/driver";
+import { m } from "../paraglide/messages";
 import {
   isNativeAndroidBluetooth,
   NATIVE_RECONNECTED_EVENT,
@@ -25,6 +26,7 @@ import {
   watchPresence,
 } from "../utils/bluetoothConnect";
 import { bluetoothQueue } from "../utils/bluetoothQueue";
+import { detectBluetoothDevice } from "../utils/detectBluetoothDevice";
 import { ConnectionState, DeviceType, ServiceUUIDs } from "../utils/uuids";
 import { useConnectionUsage } from "./ConnectionUsageProvider";
 
@@ -33,6 +35,7 @@ export type DeviceInfo = {
   name: string;
   serialNumber?: string;
   firmwareVersion?: string;
+  modelName?: string;
 };
 
 const BluetoothContext =
@@ -116,18 +119,14 @@ const isIOS = () =>
   navigator.userAgent.includes("iPad") ||
   navigator.userAgent.includes("WebBLE/1");
 
-const detectDeviceType = (deviceName: string): DeviceType => {
-  if (deviceName.includes("S&B VOLCANO")) return DeviceType.VOLCANO;
-  if (deviceName.includes("S&B VY")) return DeviceType.VENTY;
-  if (deviceName.includes("S&B VZ")) return DeviceType.VEAZY;
-  return DeviceType.CRAFTY;
-};
-
 const getDeviceFilters = (): BluetoothLEScanFilter[] => {
   const nameFilters = [
     { namePrefix: "STORZ&BICKEL" },
     { namePrefix: "Storz&Bickel" },
     { namePrefix: "S&B" },
+    { namePrefix: "VENTY" },
+    { namePrefix: "VEAZY" },
+    { namePrefix: "CRAFTY" },
   ];
   // On iOS, only namePrefix filters are supported
   if (isIOS()) return nameFilters;
@@ -390,11 +389,12 @@ const createBluetoothMethods = (usage: ConnectionUsageRecorder) => {
     // Known early, so cancelling can end the pending connect
     setDevice(bluetoothDevice);
     const name = bluetoothDevice.name || "";
-    const type = detectDeviceType(name);
-    setDeviceInfo({ type, name });
+    setDeviceInfo({ type: DeviceType.UNKNOWN, name });
 
     const server = await connectGatt(bluetoothDevice, timeoutMs);
     const connectedAt = Date.now();
+    ensureCurrent();
+    const type = await detectBluetoothDevice(server, name);
     ensureCurrent();
 
     let publish: () => void;
@@ -424,13 +424,13 @@ const createBluetoothMethods = (usage: ConnectionUsageRecorder) => {
         );
         driver = ventyVeazy;
         publish = () => {
-          // Serial number is part of the name: "S&B VY123456"
-          setDeviceInfo({ type, name, serialNumber: name.split(" ")[1] });
+          const serialNumber = /\bV[YZ]\d+\b/i.exec(name)?.[0];
+          setDeviceInfo({ type, name, serialNumber });
           setVentyVeazyDriver(ventyVeazy);
         };
         break;
       }
-      default: {
+      case DeviceType.CRAFTY: {
         const crafty = await connectCrafty(server, bluetoothQueue);
         driver = crafty;
         publish = () => {
@@ -439,10 +439,17 @@ const createBluetoothMethods = (usage: ConnectionUsageRecorder) => {
             name,
             serialNumber: crafty.serialNumber || undefined,
             firmwareVersion: crafty.firmwareVersion,
+            modelName: crafty.isCraftyPlus ? "CRAFTY+" : "CRAFTY",
           });
           setCraftyDriver(crafty);
         };
+        break;
       }
+      default:
+        throw new DOMException(
+          m.connect_modelUnrecognized(),
+          "NotSupportedError"
+        );
     }
 
     if (token !== reconnectToken) {
@@ -545,7 +552,15 @@ const createBluetoothMethods = (usage: ConnectionUsageRecorder) => {
       bluetoothDevice = await navigator.bluetooth.requestDevice({
         filters: getDeviceFilters(),
         acceptAllDevices: false,
-        optionalServices: ["generic_access", ServiceUUIDs.GenericAccess],
+        optionalServices: [
+          ServiceUUIDs.Primary,
+          ServiceUUIDs.GenericAccess,
+          ServiceUUIDs.Crafty1,
+          ServiceUUIDs.Crafty2,
+          ServiceUUIDs.Crafty3,
+          ServiceUUIDs.DeviceState,
+          ServiceUUIDs.DeviceControl,
+        ],
       });
     } catch (error) {
       if (token !== reconnectToken) return;

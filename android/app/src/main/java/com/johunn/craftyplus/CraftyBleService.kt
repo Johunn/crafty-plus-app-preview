@@ -137,15 +137,18 @@ class CraftyBleService : Service() {
                 val address = command.optString("deviceId").takeIf { it.isNotBlank() }
                     ?: preferences.getString(KEY_ADDRESS, null)
                 if (address == null) {
-                    CraftyBleEvents.failure(id, "Choisis d’abord le CRAFTY+", "NotFoundError")
+                    CraftyBleEvents.failure(id, "Choisis d’abord ton appareil", "NotFoundError")
                     return
                 }
                 isFinishing = false
                 trackingEnabled = preferences.getBoolean(KEY_BACKGROUND_TRACKING, true)
                 deviceAddress = address
-                preferences.edit().putBoolean(KEY_TRACKING, trackingEnabled).putString(KEY_ADDRESS, address).apply()
+                preferences.edit().putString(KEY_ADDRESS, address).apply()
                 if (trackingEnabled) startForegroundIfNeeded()
-                if (connected && gatt?.device?.address == address) CraftyBleEvents.response(id, true)
+                if (connected && gatt?.device?.address == address) {
+                    if (!hasCraftyService()) stopNonCraftyTracking()
+                    CraftyBleEvents.response(id, true)
+                }
                 else {
                     pendingConnectId = id
                     connectSavedDevice(id, autoConnect = false)
@@ -166,7 +169,8 @@ class CraftyBleService : Service() {
                     startForegroundIfNeeded()
                     if (!connected) connectSavedDevice(id)
                     else {
-                        if (cycleId == null) {
+                        if (!hasCraftyService()) stopNonCraftyTracking()
+                        else if (cycleId == null) {
                             val now = System.currentTimeMillis()
                             cycleId = database.startCycle("CRAFTY+", now)
                             database.touchCycle(cycleId!!, now)
@@ -216,13 +220,14 @@ class CraftyBleService : Service() {
     @Suppress("MissingPermission")
     private fun connectSavedDevice(requestId: String?, autoConnect: Boolean = true) {
         if (autoConnect && !trackingEnabled) return
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
             requestId?.let { CraftyBleEvents.failure(it, "Autorisation Bluetooth absente", "NotAllowedError") }
             return
         }
         val address = deviceAddress ?: preferences.getString(KEY_ADDRESS, null)
         if (address.isNullOrBlank()) {
-            requestId?.let { CraftyBleEvents.failure(it, "Aucun CRAFTY+ enregistré", "NotFoundError") }
+            requestId?.let { CraftyBleEvents.failure(it, "Aucun appareil enregistré", "NotFoundError") }
             return
         }
         if (connected && gatt?.device?.address == address) {
@@ -238,7 +243,6 @@ class CraftyBleService : Service() {
             val device = (getSystemService(BLUETOOTH_SERVICE) as android.bluetooth.BluetoothManager)
                 .adapter.getRemoteDevice(address)
             gatt = device.connectGatt(this, autoConnect, gattCallback, BluetoothDevice.TRANSPORT_LE)
-            updateOngoingNotification(null, "Connexion au CRAFTY+…")
         }.onFailure {
             pendingConnectId?.let { id -> CraftyBleEvents.failure(id, it.message ?: "Connexion impossible") }
             pendingConnectId = null
@@ -272,6 +276,9 @@ class CraftyBleService : Service() {
             }
             connected = true
             reconnectAttempt = 0
+            val crafty = hasCraftyService()
+            if (crafty) preferences.edit().putBoolean(KEY_TRACKING, trackingEnabled).apply()
+            else stopNonCraftyTracking()
             if (trackingEnabled) cycleId = database.startCycle("CRAFTY+", System.currentTimeMillis())
             CraftyBleEvents.emit(
                 JSONObject().put("kind", "connection").put("state", "connected")
@@ -280,9 +287,11 @@ class CraftyBleService : Service() {
             pendingConnectId?.let { CraftyBleEvents.response(it, true) }
             pendingConnectId = null
             if (trackingEnabled) updateOngoingNotification(null, "Connecté · suivi actif")
-            enableInternalNotifications()
-            handler.removeCallbacks(pollTemperature)
-            handler.postDelayed(pollTemperature, POLL_INTERVAL_MS)
+            if (crafty) {
+                enableInternalNotifications()
+                handler.removeCallbacks(pollTemperature)
+                handler.postDelayed(pollTemperature, POLL_INTERVAL_MS)
+            }
         }
 
         @Deprecated("Deprecated by Android 13")
@@ -301,11 +310,11 @@ class CraftyBleService : Service() {
 
         @Deprecated("Deprecated by Android 13")
         override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
-            handleNotification(characteristic.uuid.toString(), characteristic.value)
+            if (this@CraftyBleService.gatt === gatt) handleNotification(characteristic, characteristic.value)
         }
 
         override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
-            handleNotification(characteristic.uuid.toString(), value)
+            if (this@CraftyBleService.gatt === gatt) handleNotification(characteristic, value)
         }
 
         @Deprecated("Deprecated by Android 13")
@@ -332,14 +341,10 @@ class CraftyBleService : Service() {
         }
     }
 
-    private fun handleNotification(characteristicUuid: String, bytes: ByteArray?) {
-        val serviceUuid = when (characteristicUuid.lowercase()) {
-            CHAR_CURRENT_TEMP -> SERVICE_CRAFTY_CONTROL
-            CHAR_BATTERY -> SERVICE_CRAFTY_CONTROL
-            CHAR_PROJECT_REGISTER -> SERVICE_CRAFTY_STATUS
-            else -> gatt?.services?.firstOrNull { service -> service.getCharacteristic(uuid(characteristicUuid)) != null }?.uuid?.toString()
-        } ?: return
-        val value = bytes ?: byteArrayOf()
+    private fun handleNotification(characteristic: BluetoothGattCharacteristic, bytes: ByteArray?) {
+        val serviceUuid = characteristic.service?.uuid?.toString() ?: return
+        val characteristicUuid = characteristic.uuid.toString()
+        val value = bytes ?: return
         if (serviceUuid.equals(SERVICE_CRAFTY_CONTROL, true) && characteristicUuid.equals(CHAR_CURRENT_TEMP, true)) {
             acceptTemperature(value, System.currentTimeMillis())
         } else if (serviceUuid.equals(SERVICE_CRAFTY_CONTROL, true) && characteristicUuid.equals(CHAR_BATTERY, true)) {
@@ -450,11 +455,14 @@ class CraftyBleService : Service() {
                 "read" -> remoteGatt.readCharacteristic(characteristic)
                 "write" -> {
                     val bytes = op.value ?: byteArrayOf()
+                    val writeType = if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0)
+                        BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                    else BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
                     if (Build.VERSION.SDK_INT >= 33) {
-                        remoteGatt.writeCharacteristic(characteristic, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothGatt.GATT_SUCCESS
+                        remoteGatt.writeCharacteristic(characteristic, bytes, writeType) == BluetoothGatt.GATT_SUCCESS
                     } else {
                         characteristic.value = bytes
-                        characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                        characteristic.writeType = writeType
                         remoteGatt.writeCharacteristic(characteristic)
                     }
                 }
@@ -463,10 +471,16 @@ class CraftyBleService : Service() {
                     remoteGatt.setCharacteristicNotification(characteristic, enabled)
                     val descriptor = characteristic.getDescriptor(uuid(CCCD_UUID))
                         ?: throw IllegalStateException("Descripteur de notification absent")
+                    val descriptorValue = when {
+                        !enabled -> BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE
+                        characteristic.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0 ->
+                            BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                        else -> BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+                    }
                     if (Build.VERSION.SDK_INT >= 33) {
-                        remoteGatt.writeDescriptor(descriptor, if (enabled) BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE else BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE) == BluetoothGatt.GATT_SUCCESS
+                        remoteGatt.writeDescriptor(descriptor, descriptorValue) == BluetoothGatt.GATT_SUCCESS
                     } else {
-                        descriptor.value = if (enabled) BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE else BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE
+                        descriptor.value = descriptorValue
                         remoteGatt.writeDescriptor(descriptor)
                     }
                 }
@@ -487,6 +501,17 @@ class CraftyBleService : Service() {
 
     private fun findCharacteristic(serviceUuid: String, characteristicUuid: String): BluetoothGattCharacteristic? =
         gatt?.getService(uuid(serviceUuid))?.getCharacteristic(uuid(characteristicUuid))
+
+    private fun hasCraftyService() = gatt?.getService(uuid(SERVICE_CRAFTY_CONTROL)) != null
+
+    private fun stopNonCraftyTracking() {
+        trackingEnabled = false
+        preferences.edit().putBoolean(KEY_TRACKING, false).apply()
+        if (isForeground) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            isForeground = false
+        }
+    }
 
     private fun characteristicKey(serviceUuid: String, characteristicUuid: String) =
         "${serviceUuid.lowercase()}:${characteristicUuid.lowercase()}"
@@ -554,7 +579,7 @@ class CraftyBleService : Service() {
         if (isForeground) return
         val notification = NotificationCompat.Builder(this, TRACKING_CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle("CRAFTY+ · suivi en arrière-plan")
+            .setContentTitle("STORZ & BICKEL")
             .setContentText("Connexion Bluetooth en cours…")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -695,7 +720,7 @@ class CraftyBleService : Service() {
         const val ACTION_STOP = "com.johunn.craftyplus.STOP_TRACKING"
         const val EXTRA_COMMAND = "command-json"
         private const val PREFS = "crafty-background"
-        private const val KEY_TRACKING = "tracking-enabled"
+        const val KEY_TRACKING = "tracking-enabled"
         private const val KEY_ADDRESS = "device-address"
         const val KEY_BATTERY_ALERTS = "battery-alerts-enabled"
         const val KEY_BACKGROUND_TRACKING = "background-tracking-enabled"
